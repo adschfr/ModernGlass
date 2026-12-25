@@ -155,8 +155,9 @@ These options apply to the default layout's panel and to the menus, tooltips, th
 | modern_menus              | yes     | show track, playlist, chapter and audio output lists as glass menus instead of mpv's select lists                                                |
 | playlist_thumbnails | yes | small thumbnails beside the videos in the folder and playlist menus (made by Thumbz) |
 | menu_max_items            | 9       | rows a menu shows before it scrolls                                                                                                              |
-| menu_shortcuts | yes | show the keyboard shortcuts in the menus |
+| menu_shortcuts | yes | show the keyboard shortcuts in the menus and tooltips |
 | key_pause | SPACE | shortcut: pause |
+| key_video | v | shortcut: video track menu |
 | key_audio | a | shortcut: audio track menu |
 | key_subtitles | c | shortcut: subtitle menu |
 | key_speed | t | shortcut: speed menu |

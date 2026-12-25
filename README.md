@@ -51,9 +51,10 @@ On Windows, copy the files by hand as described in the [original guide](https://
 | <kbd>N</kbd> | Playlist (next up) | <kbd>Shift</kbd>+<kbd>L</kbd> | Loop |
 | <kbd>O</kbd> | Audio output | <kbd>Shift</kbd>+<kbd>T</kbd> | Keep on top |
 | <kbd>Shift</kbd>+<kbd>C</kbd> | Chapters | <kbd>Shift</kbd>+<kbd>M</kbd> | Shuffle (mix) |
+| <kbd>V</kbd> | Video tracks | <kbd>M</kbd> | Mute |
 | <kbd>Q</kbd> | Quit | | |
 
-In an open menu, use <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd>. The same key or <kbd>Esc</kbd> closes it.
+In an open list, press the number next to an entry: <kbd>A</kbd> <kbd>2</kbd> picks the second audio track, <kbd>C</kbd> <kbd>0</kbd> turns subtitles off. <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> work too. The same key or <kbd>Esc</kbd> closes it.
 
 **Change a key** in `script-opts/modernz.conf`. An empty value turns it off:
 
@@ -68,7 +69,7 @@ Or in `input.conf`, which always wins:
 x script-binding modernz/hdr
 ```
 
-The menus show the key that works. `menu_shortcuts=no` hides them.
+Menus and button tooltips show the key that works. `menu_shortcuts=no` hides them.
 
 ## More
 

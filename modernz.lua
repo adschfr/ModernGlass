@@ -238,6 +238,7 @@ local user_opts = {
     -- for none. Keys bound in input.conf win over these.
     menu_shortcuts = true,                 -- show the shortcuts in the menus
     key_pause = "SPACE",
+    key_video = "v",
     key_audio = "a",
     key_subtitles = "c",
     key_speed = "t",
@@ -1996,7 +1997,12 @@ local function glass_fill_alpha(min_opacity)
 end
 
 -- draw tooltip background box and label
-local function draw_tooltip(ass, tx, ty, width, style, label, alpha)
+local shortcuts           -- keyboard shortcuts of the menu rows and buttons
+
+local function tooltip_cap_style() return "{\\fs" .. math.floor(user_opts.tooltip_font_size * 0.72 + 0.5) .. "}" end
+
+-- cap: the button's key and the width of its keycap, right of the label
+local function draw_tooltip(ass, tx, ty, width, style, label, alpha, cap)
     local fs = user_opts.tooltip_font_size
     local ph, pv = 8, 4
     local box_h = fs + 2 * pv
@@ -2005,6 +2011,21 @@ local function draw_tooltip(ass, tx, ty, width, style, label, alpha)
     -- glass pill
     glass_rect(ass, tx - box_w / 2, ty - fs - pv, box_w, box_h, box_h / 2,
         {fill_alpha = opacity_alpha(math.max(glass_look.opacity, 80)), shadow_blur = 8, shadow_y = 3, shadow_alpha = 0xC4})
+    if cap then
+        local x = tx + width / 2 - cap.w
+        ass:new_event()
+        ass:append("{\\rDefault\\an7\\bord0\\shad0\\blur0\\1c&HFFFFFF&\\1a&HE0&}")
+        ass:pos(x, ty - fs)
+        ass:draw_start()
+        ass:round_rect_cw(0, 0, cap.w, fs, fs * 0.28)
+        ass:draw_stop()
+        ass:new_event()
+        ass:append("{\\rDefault}")
+        ass:pos(x + cap.w / 2, ty - fs / 2)
+        ass:an(5)
+        ass:append(style .. "{\\bord0\\shad0\\1a&H28&}" .. tooltip_cap_style() .. cap.key)
+        tx = tx - (cap.w + cap.gap) / 2
+    end
     -- label
     ass:new_event()
     ass:append("{\\rDefault}")
@@ -3019,13 +3040,20 @@ local function render_elements(master_ass, osc_vis, wc_vis)
                     local osd_w = frame_number("osd-width")
                     local r_w = get_virt_scale_factor()
                     local tooltip_width = estimate_text_width(tooltiplabel, element.tooltip_style)
+                    local key = tooltiplabel and shortcuts.of_button(element.name)
+                    local cap = nil
+                    if key then
+                        local fs = user_opts.tooltip_font_size
+                        cap = {key = key, gap = fs * 0.5, w = math.max(fs, estimate_text_width(key, element.tooltip_style .. tooltip_cap_style()) + fs * 0.6)}
+                        tooltip_width = tooltip_width + cap.gap + cap.w
+                    end
                     if osd_w and r_w > 0 then
                         local margin = 10 * r_w
                         tx = math.min(osc_param.playresx - margin - tooltip_width / 2, math.max(margin + tooltip_width / 2, tx))
                     end
 
                     if tooltiplabel then
-                        draw_tooltip(elem_ass, tx, ty, tooltip_width, element.tooltip_style, bidi.fsi .. tooltiplabel .. bidi.pdi)
+                        draw_tooltip(elem_ass, tx, ty, tooltip_width, element.tooltip_style, bidi.fsi .. tooltiplabel .. bidi.pdi, nil, cap)
                     end
                 end
             end
@@ -3074,7 +3102,6 @@ local menu = nil          -- the open menu: {kind, title, items, anchor, scroll,
 local menu_closing = nil  -- a menu fading away after it was closed
 local menu_frame = 0      -- bumped once per render, so a menu's geometry is worked out once per frame
 local close_menu, open_menu, render_menu, menu_event, menu_visual_rect, menu_covers_sync, menu_cover_ready
-local shortcuts           -- keyboard shortcuts of the menu rows
 do -- (in a block: the main chunk is close to Lua's limit of 200 locals)
 
 local MENU = {row_h = 32, sep_h = 9, header_h = 32, pad = 7, radius = 24, fs = 14, meta_fs = 12.5, title_fs = 12.5, glyph = 16, icon = 18,
@@ -3099,6 +3126,7 @@ local lang_names = {
 local codec_names = {
     eac3 = "E-AC-3", ac3 = "AC-3", aac = "AAC", opus = "Opus", flac = "FLAC", truehd = "TrueHD", dts = "DTS",
     mp3 = "MP3", vorbis = "Vorbis", alac = "ALAC", mp2 = "MP2", pcm_s16le = "PCM", pcm_s24le = "PCM",
+    hevc = "HEVC", h264 = "H.264", av1 = "AV1", vp9 = "VP9", vp8 = "VP8", mpeg2video = "MPEG-2", mpeg4 = "MPEG-4",
     ass = "ASS", ssa = "SSA", subrip = "SRT", srt = "SRT", hdmv_pgs_subtitle = "PGS", pgssub = "PGS",
     webvtt = "WebVTT", dvd_subtitle = "VobSub", dvdsub = "VobSub", mov_text = "Text", text = "Text",
 }
@@ -3304,14 +3332,20 @@ end
 -- Keyboard shortcuts: one action per id, run by its key and by its menu row. Each is also a
 -- key binding of this script (script-binding modernz/<id>) for input.conf.
 shortcuts = {
-    ids = {"pause", "audio", "subtitles", "speed", "chapters", "playlist", "audio-output", "loop", "shuffle",
+    ids = {"pause", "video", "audio", "subtitles", "speed", "chapters", "playlist", "audio-output", "loop", "shuffle",
            "hdr", "ontop", "fullscreen", "screenshot", "stats", "quit"},
     -- what else counts as the same action when it is bound in input.conf
     same = {pause = "^cycle pause$", loop = "^cycle%-values loop%-file ", ontop = "^cycle ontop$",
             fullscreen = "^cycle fullscreen$", screenshot = "^screenshot$", quit = "^quit",
             stats = "^script%-binding stats/display"},
+    -- mpv's own keys, shown but not bound here
+    builtin = {mute = "^cycle mute$"},
+    -- the buttons whose tooltip shows a key
+    buttons = {audio_track = "audio", sub_track = "subtitles", playlist = "playlist", vol_ctrl = "mute",
+               speed = "speed", fullscreen = "fullscreen", ontop = "ontop", screenshot = "screenshot",
+               info = "stats", file_loop = "loop", shuffle = "shuffle"},
     -- menus: their kind, the button they open above, and mpv's own list (modern_menus=no)
-    menus = {audio = {"audio", "audio_track", "select-aid"}, subtitles = {"sub", "sub_track", "select-sid"},
+    menus = {video = {"video", "more", "select-vid"}, audio = {"audio", "audio_track", "select-aid"}, subtitles = {"sub", "sub_track", "select-sid"},
              speed = {"speed", "more"}, chapters = {"chapter", "chapter_title", "select-chapter"},
              playlist = {"playlist", "playlist", "select-playlist"},
              ["audio-output"] = {"audio-device", "vol_ctrl", "select-audio-device"}},
@@ -3359,6 +3393,7 @@ function shortcuts.option(id) return user_opts["key_" .. id:gsub("-", "_")] end
 function shortcuts.bind()
     for _, id in ipairs(shortcuts.ids) do
         local key = shortcuts.option(id)
+        shortcuts.tip = nil
         mp.remove_key_binding(id)
         mp.add_key_binding(key ~= "" and key or nil, id, shortcuts.run[id])
     end
@@ -3406,22 +3441,63 @@ function shortcuts.keys()
                     if bare:find(pattern) then id = same end
                 end
             end
+            for own, pattern in pairs(shortcuts.builtin) do
+                if not id and cmd:gsub("^osd%-[%a%-]+%s+", ""):gsub("^no%-osd%s+", ""):find(pattern) then id = own end
+            end
             if id then
                 local n = (b.is_weak and 0 or 2) + (key == shortcuts.option(id) and 1 or 0)
-                if not rank[id] or n > rank[id] or (n == rank[id] and key < found[id]) then
+                if not rank[id] or n > rank[id] or (n == rank[id] and (#key < #found[id] or #key == #found[id] and key < found[id])) then
                     found[id], rank[id] = key, n
                 end
             end
         end
     end
-    for id, key in pairs(found) do found[id] = shortcuts.sign(key) end
+    for id, key in pairs(found) do found[id] = esc(shortcuts.sign(key)) end
     return found
+end
+
+-- the key for a button's tooltip, looked up when the pointer comes to another button
+function shortcuts.of_button(name)
+    local id = shortcuts.buttons[name]
+    if not id then return nil end
+    if shortcuts.tip ~= name then
+        shortcuts.tip, shortcuts.tip_key = name, shortcuts.keys()[id]
+    end
+    return shortcuts.tip_key
+end
+
+-- the lists: 1 to 9 pick a row, 0 is "Off"
+local numbered = {video = true, audio = true, sub = true, speed = true, chapter = true,
+                  ["audio-device"] = true, playlist = true, folder = true}
+local function number_items(kind, items)
+    if not numbered[kind] then return end
+    for i, item in ipairs(items) do
+        local n = kind == "sub" and i - 1 or i
+        if n > 9 then break end
+        item.number = n
+        if user_opts.menu_shortcuts then
+            item.cap = tostring(n)
+            if item.meta == item.cap then item.meta = nil end  -- the row's number is on the keycap
+        end
+    end
 end
 
 local function hdr_item()
     if not shortcuts.is_hdr() then return nil end
     return {icon = glyph_of(icons.hdr), label = locale.hdr, key = "hdr", action = shortcuts.run.hdr,
             active = mp.get_property("target-colorspace-hint") == "yes"}
+end
+
+-- the video tracks, for files with more than one
+local function video_item()
+    local count = 0
+    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+        if t.type == "video" and not t.albumart then count = count + 1 end
+    end
+    if count < 2 then return nil end
+    local t = mp.get_property_native("current-tracks/video")
+    return {icon = "menu_video", label = locale.video, submenu = "video", key = "video",
+            meta = t and (t.title or lang_name(t.lang) or (locale.track .. " " .. t.id)) or locale.off}
 end
 
 -- title, items, header; an item: {label, meta, active, action, icon, submenu, arg (for
@@ -3433,8 +3509,8 @@ local function menu_items(kind, arg)
     if kind == "playlist" and dir and (state.playlist_count or 0) <= 1 then
         kind, arg = "folder", dir  -- a single file: the videos in its folder
     end
-    if kind == "audio" or kind == "sub" then
-        title = kind == "audio" and locale.audio or locale.subtitles
+    if kind == "audio" or kind == "sub" or kind == "video" then
+        title = kind == "audio" and locale.audio or kind == "video" and locale.video or locale.subtitles
         -- one tick, on the track mpv is playing (for subtitles, the primary one): the
         -- tracks' own "selected" flags can name more than one (a secondary subtitle
         -- counts as selected too)
@@ -3445,20 +3521,24 @@ local function menu_items(kind, arg)
                                  action = function() mp.commandv("set", "sid", "no") end}
         end
         for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-            if t.type == kind then
+            if t.type == kind and not t.albumart then
                 local lang = lang_name(t.lang)
                 local label = t.title or lang or (locale.track .. " " .. t.id)
                 local meta = {}
                 if t.title and lang then meta[#meta + 1] = lang end
                 if t.codec then meta[#meta + 1] = codec_names[t.codec] or t.codec:upper() end
                 if kind == "audio" then meta[#meta + 1] = channel_name(t["demux-channel-count"]) end
+                if kind == "video" and t["demux-w"] and t["demux-h"] then
+                    meta[#meta + 1] = t["demux-w"] .. " × " .. t["demux-h"]
+                end
+                if kind == "video" and t["dolby-vision-profile"] then meta[#meta + 1] = "Dolby Vision" end
                 if t.forced then meta[#meta + 1] = locale.forced end
                 if t.external then meta[#meta + 1] = locale.external end
                 local active = current_id ~= nil and t.id == current_id
                 local id = t.id
                 items[#items + 1] = {label = label, meta = table.concat(meta, " · "), active = active,
                     sep = kind == "sub" and #items == 1,
-                    action = function() mp.commandv("set", kind == "audio" and "aid" or "sid", tostring(id)) end}
+                    action = function() mp.commandv("set", kind == "audio" and "aid" or kind == "video" and "vid" or "sid", tostring(id)) end}
             end
         end
     elseif kind == "playlist" then
@@ -3553,6 +3633,8 @@ local function menu_items(kind, arg)
         end
     elseif kind == "more" then
         local function add(item) items[#items + 1] = item end
+        local video = video_item()
+        if video then add(video) end
         if user_opts.speed_button then
             add({icon = glyph_of(icons.speed), label = locale.speed_control, submenu = "speed", key = "speed",
                  meta = speed_label(mp.get_property_number("speed", 1))})
@@ -3618,6 +3700,8 @@ local function menu_items(kind, arg)
         local function track_name(t)
             return t and (lang_name(t.lang) or t.title or (locale.track .. " " .. t.id)) or locale.off
         end
+        local video = video_item()
+        if video then add(video) end
         if count.audio > 1 then
             add({icon = glyph_of(icons.audio), label = locale.audio, submenu = "audio", key = "audio",
                  meta = track_name(mp.get_property_native("current-tracks/audio"))})
@@ -3659,6 +3743,7 @@ local function menu_items(kind, arg)
         group = true
         add({icon = glyph_of(icons.window.close), label = locale.quit, key = "quit", action = shortcuts.run.quit})
     end
+    number_items(kind, items)
     return title, items, header
 end
 
@@ -3719,6 +3804,15 @@ local function menu_keys(enable)
         {"ENTER", function() if menu and menu.hover then menu_activate(menu.hover) end end},
         {"KP_ENTER", function() if menu and menu.hover then menu_activate(menu.hover) end end},
     }
+    for n = 0, 9 do
+        local function pick()
+            for i, item in ipairs(menu and menu.items or {}) do
+                if item.number == n then menu_activate(i) return end
+            end
+        end
+        keys[#keys + 1] = {tostring(n), pick}
+        keys[#keys + 1] = {"KP" .. n, pick}
+    end
     for i, k in ipairs(keys) do
         local name = "modernz-menu-" .. i
         if enable then mp.add_forced_key_binding(k[1], name, k[2], {repeatable = true})
@@ -3777,7 +3871,7 @@ open_menu = function(kind, anchor_name, opts)
     local active, icons_mode, covers = 1, false, false
     local keys = (kind == "context" or kind == "more") and shortcuts.keys() or {}
     for i, item in ipairs(items) do
-        item.cap = keys[item.key] and esc(keys[item.key]) or nil
+        item.cap = item.cap or keys[item.key]
         item.raw = item.label
         item.label = esc(item.label)
         item.meta = (item.meta and item.meta ~= "") and esc(item.meta) or nil
@@ -3807,7 +3901,7 @@ end
 -- ... it shows changes (from the menu, a key or another script), the tick moves at
 -- once instead of staying on the old row until the menu is opened again. Lists read
 -- from folders on disk are left alone.
-local live_kinds = {audio = true, sub = true, chapter = true, speed = true, ["audio-device"] = true,
+local live_kinds = {video = true, audio = true, sub = true, chapter = true, speed = true, ["audio-device"] = true,
                     playlist = true, more = true, context = true}
 local function menu_sync_ticks()
     if not menu or not live_kinds[menu.kind] then return end
@@ -3832,7 +3926,7 @@ local function menu_sync_ticks()
     end
     if changed then request_tick() end
 end
-for _, prop in ipairs({"current-tracks/audio", "current-tracks/sub", "speed", "chapter", "playlist-pos",
+for _, prop in ipairs({"vid", "current-tracks/audio", "current-tracks/sub", "speed", "chapter", "playlist-pos",
                        "audio-device", "loop-file", "target-colorspace-hint"}) do
     mp.observe_property(prop, "native", menu_sync_ticks)
 end
@@ -3897,9 +3991,10 @@ local function menu_geometry(m)
         sized = m.longest
     end
     -- shortcuts: a column of small keycaps, left of the submenu arrows
-    m.cap_col, m.cap_right = 0, 0
-    for _, item in ipairs(sized) do
+    m.cap_col, m.cap_right, m.numbered = 0, 0, false
+    for _, item in ipairs(m.items) do
         if item.cap then
+            if item.number then m.numbered = true end
             -- one sign fits the smallest keycap, ⇧ and a letter a slightly wider one: only
             -- longer names are measured (measuring waits on mpv)
             local signs = select(2, item.cap:gsub("[^\128-\191]", ""))
@@ -3912,7 +4007,7 @@ local function menu_geometry(m)
     end
     for _, item in ipairs(sized) do
         local w = estimate_text_width(item.label, st.label .. fs_label)
-            + (item.cap and math.max(m.cap_col, item.cap_w) + 14 + (item.submenu and 0 or m.cap_right) or 0)
+            + ((item.cap or m.numbered) and math.max(m.cap_col, item.cap_w or 0) + 14 + (item.submenu and 0 or m.cap_right) or 0)
             + (item.meta and (estimate_text_width(item.meta, st.meta .. fs_meta) + 20) or 0)
             + (item.submenu and 18 or 0) + (m.icons and not m.covers and item.active ~= nil and 22 or 0)
         if w > widest then widest = w end
@@ -4198,6 +4293,8 @@ render_menu = function(master_ass, m)
             ass:draw_stop()
             text(cap_x + item.cap_w / 2, cy, 5, st.meta, MENU.cap_fs, item.cap, mult_alpha(0x28, edge))
             trail = right - menu.cap_right - math.max(menu.cap_col, item.cap_w) - 10
+        elseif menu.numbered then
+            trail = right - menu.cap_right - menu.cap_col - 10  -- in line with the numbered rows
         end
         if menu.icons then
             if item.icon then glyph(item.icon, inner_x + (menu.covers and (COVER_X + COVER_W / 2) or 18), cy, MENU.icon, edge) end
@@ -7152,10 +7249,20 @@ local function render()
         render_elements(ass, state.osc_visible, state.wc_visible)
     end
 
-    if menu then
-        if state.osc_visible then render_menu(ass, menu) else close_menu() end
+    -- an error in a menu closes that menu; the controls stay
+    local function draw_menu(m)
+        local text = ass.text
+        local ok, err = pcall(render_menu, ass, m)
+        if ok then return end
+        msg.error("menu: " .. tostring(err))
+        ass.text = text
+        close_menu()
+        menu_closing = nil
     end
-    if menu_closing and state.osc_visible then render_menu(ass, menu_closing) end
+    if menu then
+        if state.osc_visible then draw_menu(menu) else close_menu() end
+    end
+    if menu_closing and state.osc_visible then draw_menu(menu_closing) end
     menu_covers_sync()
 
     if user_opts.persistent_progress or state.persistent_progress_toggle then
