@@ -155,6 +155,22 @@ These options apply to the default layout's panel and to the menus, tooltips, th
 | modern_menus              | yes     | show track, playlist, chapter and audio output lists as glass menus instead of mpv's select lists                                                |
 | playlist_thumbnails | yes | small thumbnails beside the videos in the folder and playlist menus (made by Thumbz) |
 | menu_max_items            | 9       | rows a menu shows before it scrolls                                                                                                              |
+| menu_shortcuts | yes | show the keyboard shortcuts in the menus |
+| key_pause | SPACE | shortcut: pause |
+| key_audio | a | shortcut: audio track menu |
+| key_subtitles | c | shortcut: subtitle menu |
+| key_speed | t | shortcut: speed menu |
+| key_chapters | C | shortcut: chapter menu |
+| key_playlist | n | shortcut: playlist |
+| key_audio_output | o | shortcut: audio output menu |
+| key_loop | L | shortcut: loop the file |
+| key_shuffle | M | shortcut: shuffle the playlist |
+| key_hdr | h | shortcut: HDR output on/off |
+| key_ontop | T | shortcut: keep on top |
+| key_fullscreen | f | shortcut: fullscreen |
+| key_screenshot | s | shortcut: screenshot |
+| key_stats | i | shortcut: statistics |
+| key_quit | q | shortcut: quit |
 
 ### Colors and style
 
@@ -305,7 +321,7 @@ Customize the button function based on mouse actions.
 |                       | fullscreen_mbtn_right_command    | `cycle window-maximized`                     |
 | Info button           | info_mbtn_left_command           | `script-binding stats/display-page-1-toggle` |
 | Pin (ontop) button    | ontop_mbtn_left_command          | `osd-msg cycle ontop`                        |
-| Screenshot button     | screenshot_mbtn_left_command     | `osd-msg screenshot video`                   |
+| Screenshot button     | screenshot_mbtn_left_command     | `osd-msg screenshot subtitles`               |
 | Loop button           | file_loop_mbtn_left_command      | `osd-msg cycle-values loop-file inf no`      |
 |                       | file_loop_mbtn_right_command     | `osd-msg cycle-values loop-playlist inf no`  |
 | Speed button          | speed_mbtn_left_command          | `osd-msg add speed 1`                        |
