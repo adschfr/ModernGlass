@@ -807,6 +807,7 @@ local language = {
         subtitles = "Subtitles",
         chapters = "Chapters",
         audio_output = "Audio output",
+        auto_device = "Autoselect device",
         off = "Off",
         track = "Track",
         default_track = "Default",
@@ -1272,7 +1273,8 @@ local function estimate_text_width(text, style)
         end
     end
 
-    text_width_cache[cache_key] = width
+    -- before the video output is up nothing can be measured: don't remember that as 0
+    if width > 0 then text_width_cache[cache_key] = width end
     return width
 end
 
@@ -2216,7 +2218,7 @@ local function set_volume(slider_pos)
     local volume = slider_pos
     if user_opts.volume_control_type == "logarithmic" then
         local volume_max = mp.get_property_number("volume-max", 100)
-        if not volume_max or volume_max <= 0 then volume_max = 100 end
+        if volume_max <= 0 then volume_max = 100 end
         volume = slider_pos^2 / volume_max
     end
     return math.floor(volume)
@@ -2650,12 +2652,9 @@ local function draw_seekbar_progress(element, elem_ass)
     local xp = get_slider_ele_pos_for(element, pos)
     local slider_lo = element.layout.slider
     local elem_geo = element.layout.geometry
-    -- Slider handles are inset from the track edges. At the maximum value,
-    -- extend the filled portion to the physical end of the track.
-    if pos >= element.slider.max.value then
-        xp = elem_geo.w
-    end
     local radius = slider_lo.radius
+    -- the handle's travel is inset from the ends of the track: a full bar fills all of it
+    if pos >= element.slider.max.value then xp = elem_geo.w end
 
     if slider_lo.nibbles_style == "gap" and element.name == "seekbar" then
         draw_gap_segments(elem_ass, element, 1.5, xp, slider_lo, elem_geo, radius)
@@ -3076,7 +3075,9 @@ local codec_names = {
 
 local function lang_name(code)
     if not code or code == "" then return nil end
-    return lang_names[code:lower()] or code:upper()
+    local name = lang_names[code:lower()] or lang_names[code:lower():match("^%a+") or ""]
+    if not name then return code:upper() end
+    return type(locale.languages) == "table" and locale.languages[name] or name
 end
 
 local function channel_name(n)
@@ -3253,6 +3254,23 @@ menu_covers_sync = function()
     cover_want = {}
 end
 
+-- one entry per audio device: the preferred driver's, or the one in use
+local function audio_devices(current)
+    local out, seen = {}, {}
+    for _, dev in ipairs(mp.get_property_native("audio-device-list") or {}) do
+        local id = dev.name:match("^[^/]+/(.+)$")
+        local key = id and (id .. "\0" .. (dev.description or ""))
+        local at = key and seen[key]
+        if not at then
+            out[#out + 1] = dev
+            if key then seen[key] = #out end
+        elseif dev.name == current then
+            out[at] = dev
+        end
+    end
+    return out
+end
+
 -- title, items, header; an item: {label, meta, active, action, icon, submenu, arg (for
 -- the submenu), sep (line above)}; header: a link on the title row {label, submenu, arg}
 local function menu_items(kind, arg)
@@ -3368,9 +3386,9 @@ local function menu_items(kind, arg)
     elseif kind == "audio-device" then
         title = locale.audio_output
         local current = mp.get_property("audio-device")
-        for _, dev in ipairs(mp.get_property_native("audio-device-list") or {}) do
+        for _, dev in ipairs(audio_devices(current)) do
             local name = dev.name
-            items[#items + 1] = {label = dev.description or name, active = name == current,
+            items[#items + 1] = {label = name == "auto" and locale.auto_device or dev.description or name, active = name == current,
                 action = function() mp.commandv("set", "audio-device", name) end}
         end
     elseif kind == "speed" then
@@ -3392,7 +3410,7 @@ local function menu_items(kind, arg)
             add({icon = glyph_of(icons.chapters), label = locale.chapters, submenu = "chapter",
                  meta = ch >= 0 and string.format("%d / %d", ch + 1, #chapters) or nil})
         end
-        if #(mp.get_property_native("audio-device-list") or {}) > 1 then
+        if #audio_devices(mp.get_property("audio-device")) > 1 then
             add({icon = glyph_of(icons.volume_high), label = locale.audio_output, submenu = "audio-device"})
         end
         local first = true
@@ -3614,7 +3632,8 @@ open_menu = function(kind, anchor_name, opts)
     end
     state.menu_open = true
     if header then header.label = esc(header.label) end
-    menu = {kind = kind, arg = opts.arg, stack = stack, title = title and esc(title) or nil, items = items,
+    menu = {kind = kind, arg = opts.arg, stack = stack, title = title and esc(title) or nil,
+            title_fit = title and {raw = title, label = esc(title)} or nil, items = items,
             header = #stack == 0 and header or nil,
             covers = covers, row_h = covers and COVER_ROW_H or MENU.row_h,
             anchor = anchor_name, at = opts.at, row_y = opts.row_y, back = #stack > 0, icons = icons_mode, hover = nil, t0 = mp.get_time(),
@@ -3920,10 +3939,12 @@ render_menu = function(master_ass, m)
     -- header: a section title, or a back row for submenus
     if menu.title then
         local cy = g.y + MENU.header_h / 2 + 2
+        local title_right = inner_x + inner_w - 10  -- a long title is shortened before this
         if menu.back then
             if menu.hover == 0 then highlight(g.y + MENU.pad, MENU.header_h - MENU.pad, menu.pressed == 0) end
             glyph("menu_back", inner_x + 13, cy, 14, 0x30)
-            text(inner_x + 26, cy, 4, st.heading, MENU.fs, menu.title, 0)
+            text(inner_x + 26, cy, 4, st.heading, MENU.fs, fit_label(menu.title_fit, title_right - (inner_x + 26),
+                 st.heading .. "{\\fs" .. MENU.fs .. "}"), 0)
         else
             if menu.header then
                 -- a link on the right of the title row (another folder, ...)
@@ -3932,8 +3953,11 @@ render_menu = function(master_ass, m)
                 local lx = inner_x + inner_w - 10
                 glyph("menu_chevron", lx - 4, cy, 12, menu.hover == 0 and 0 or 0x30, muted)
                 text(lx - 16, cy, 6, st.meta, MENU.meta_fs, menu.header.label, menu.hover == 0 and 0 or 0x20)
+                title_right = lx - 16 - 14
+                    - estimate_text_width(menu.header.label, st.meta .. "{\\fs" .. MENU.meta_fs .. "}")
             end
-            text(g.x + 16, cy, 4, st.title, MENU.title_fs, menu.title, 0)
+            text(g.x + 16, cy, 4, st.title, MENU.title_fs, fit_label(menu.title_fit, title_right - (g.x + 16),
+                 st.title .. "{\\fs" .. MENU.title_fs .. "}"), 0)
         end
     end
 
@@ -6077,7 +6101,6 @@ local function osc_init()
     ne.slider.seekRangesF = function() return nil end
     ne.slider.posF = function ()
         if user_opts.volume_control_type ~= "logarithmic" then return state.volume end
-        -- Keep the logarithmic mapping in the same 0..volume_max range as the slider.
         return state.volume and math.sqrt(state.volume * volume_max) or 0
     end
     ne.eventresponder["mouse_move"] = function (element)
@@ -6703,6 +6726,7 @@ local function process_event(source, what)
         state.mouse_down_counter = 0
     elseif source == "mouse_move" then
         state.mouse_in_window = true
+        frame_cache = {}  -- one position for the whole event (hit tests ask for it dozens of times)
 
         local mouseX, mouseY = get_virt_mouse_pos()
         if user_opts.minmousemove == 0 or
@@ -6735,6 +6759,7 @@ local function process_event(source, what)
         -- update input area to follow the cursor so only the element
         -- currently under it captures clicks; empty space passes through
         refresh_input_area()
+        frame_cache = nil
     end
 
     -- ensure rendering after any (mouse) event - icons could change etc
@@ -7073,6 +7098,31 @@ mp.register_event("start-file", function()
     request_init()
 end)
 mp.observe_property("track-list", "native", update_tracklist)
+-- redraws during playback: only with the controls up, when a time label changes or the bar
+-- has grown by half a pixel
+local function drawn_on_screen()
+    return state.osc_visible or state.wc_visible or state.idle_active or state.anitype ~= nil
+        or state.wc_anitype ~= nil or state.active_element ~= nil or state.initREQ or state.marginsREQ
+        or user_opts.persistent_progress or state.persistent_progress_toggle
+end
+local drawn_time, drawn_left = nil, nil
+local function playback_tick(_, time)
+    if not drawn_on_screen() then
+        drawn_time = nil
+        return
+    end
+    local duration, width = state.duration or 0, state.osd_dimensions.w or 0
+    if time and drawn_time and not state.tc_ms and duration > 0 and width > 0 then
+        local left = math.floor((duration - time) / math.max(0.01, state.speed or 1))
+        if math.floor(time) == math.floor(drawn_time) and left == drawn_left
+            and math.abs(time - drawn_time) < 0.5 * duration / width then
+            return
+        end
+    end
+    drawn_time = time
+    drawn_left = time and math.floor((duration - time) / math.max(0.01, state.speed or 1))
+    request_tick()
+end
 observe_cached("playlist-count", request_init)
 observe_cached("playlist-pos-1", request_init)
 observe_cached("chapter-list", function ()
@@ -7084,7 +7134,11 @@ observe_cached("duration", function ()
     if user_opts.automatickeyframemode then
         user_opts.seekbarkeyframes = (state.duration or 0) > user_opts.automatickeyframelimit
     end
-    if user_opts.livemarkers and state.chapter_list[1] then
+    -- the layout reserves room for the time labels by the length of the file
+    local d = state.duration or 0
+    local class = d <= 0 and 0 or d < 600 and 1 or d < 3600 and 2 or d < 36000 and 3 or 4
+    if class ~= state.duration_class or (user_opts.livemarkers and state.chapter_list[1]) then
+        state.duration_class = class
         request_init()
     end
 end)
@@ -7120,9 +7174,9 @@ mp.observe_property("user-data/mpv/console/open", "bool", function(_, val)
 end)
 mp.observe_property("display-fps", "number", set_tick_delay)
 mp.observe_property("display-hidpi-scale", "number", function() request_init_resize() end)
-observe_cached("demuxer-cache-state", request_tick)
+observe_cached("demuxer-cache-state", function() if drawn_on_screen() then request_tick() end end)
 mp.observe_property("vo-configured", "bool", request_tick)
-mp.observe_property("playback-time", "number", request_tick)
+mp.observe_property("playback-time", "number", playback_tick)
 observe_cached("osd-dimensions", request_init_resize)
 mp.observe_property("video-params", "native", function(_, vp)
     if not vp then return end -- briefly unset while the video reconfigures
@@ -7493,7 +7547,7 @@ opt.read_options(user_opts, "modernz", function(changed)
     set_osc_styles()
     set_time_styles(changed.timecurrent, changed.timems)
     if changed.tick_delay or changed.tick_delay_follow_display_fps then
-        set_tick_delay("display_fps", mp.get_property_number("display_fps"))
+        set_tick_delay("display-fps", mp.get_property_number("display-fps"))
     end
     request_tick()
     if changed.visibility then
