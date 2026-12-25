@@ -243,7 +243,9 @@
             "Filipino": "Filipino",
             "Catalan": "Katalanisch"
         },
-        "auto_device": "Automatisch"
+        "auto_device": "Automatisch",
+        "hdr": "HDR",
+        "on": "Ein"
     },
     "is": {
         "idle": "Dragðu skrár eða vefslóðir hingað til að spila",
