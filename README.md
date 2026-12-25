@@ -1,6 +1,8 @@
-# ModernGlass, tuned
+# ModernGlass
 
-A glass interface for [mpv](https://mpv.io). This is a fork of [Demetter/ModernGlass](https://github.com/Demetter/ModernGlass) with less CPU load, an HDR switch and keyboard shortcuts.
+**A clean, minimal player setup for [mpv](https://mpv.io).** Glass controls that stay out of the way, HDR and Dolby Vision Profile 5 in the right colors, and a shortcut for everything.
+
+A fork of [Demetter/ModernGlass](https://github.com/Demetter/ModernGlass).
 
 <img src="assets/menu-shortcuts.png" alt="Right-click menu with keyboard shortcuts" width="100%">
 
