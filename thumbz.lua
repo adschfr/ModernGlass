@@ -57,7 +57,7 @@ local o = {
     priority = "belownormal", -- renderer process priority: idle, belownormal, normal (Windows, Linux, macOS)
     network = false,          -- also create thumbnails for network streams
     audio = false,            -- also create thumbnails for audio files with cover art
-    idle_quit = 300,          -- seconds without requests before the renderer quits (0 = never)
+    idle_quit = 60,           -- seconds without requests before the renderer quits (0 = never)
     overlay_id = 42,          -- overlay-add id (0-63)
     mpv_path = "mpv",         -- mpv executable for the renderer
     tmp_dir = "",             -- folder for temporary files (empty = system temp folder)
@@ -453,9 +453,122 @@ end
 
 local tone_curves = {clip = true, linear = true, gamma = true, reinhard = true, hable = true, mobius = true}
 
--- HDR to SDR at thumbnail size, ending in BGRA; 4:4:4 first: zscale rejects odd sizes
+-- HDR to SDR through a lookup table from the stored YCbCr values to SDR RGB, without zscale.
+-- kind: "pq", "hlg" or "dv5" (Dolby Vision profile 5, which stores IPT)
+local function pq_to_nits(v)
+    local p = math.max(0, v) ^ (1 / 78.84375)
+    return 10000 * (math.max(0, p - 0.8359375) / (18.8515625 - 18.6875 * p)) ^ (1 / 0.1593017578125)
+end
+local function nits_to_pq(n)
+    local p = (math.max(0, n) / 10000) ^ 0.1593017578125
+    return ((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p)) ^ 78.84375
+end
+-- typical Dolby Vision reshaping curve (the exact one changes with every scene)
+local DV_IN = {0, 0.02, 0.04, 0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.95, 1}
+local DV_OUT = {0.0005, 0.0321, 0.0515, 0.0836, 0.1333, 0.1962, 0.2538, 0.3343, 0.4096, 0.4834, 0.5553, 0.5849}
+local function dv_luma(v)
+    for i = 2, #DV_IN do
+        if v <= DV_IN[i] then
+            local t = (v - DV_IN[i - 1]) / (DV_IN[i] - DV_IN[i - 1])
+            return DV_OUT[i - 1] + (DV_OUT[i] - DV_OUT[i - 1]) * t
+        end
+    end
+    return DV_OUT[#DV_OUT]
+end
+local SDR_WHITE, HDR_PEAK = 203, 1000
+local KNEE_PEAK = nits_to_pq(HDR_PEAK)
+local KNEE_MAX = nits_to_pq(SDR_WHITE) / KNEE_PEAK
+local KNEE_START = 1.5 * KNEE_MAX - 0.5
+-- BT.2390: everything up to the knee stays as it is, highlights roll off up to SDR white
+local function roll_off(nits)
+    local e = math.min(1, nits_to_pq(nits) / KNEE_PEAK)
+    if e > KNEE_START then
+        local t = (e - KNEE_START) / (1 - KNEE_START)
+        local t2, t3 = t * t, t * t * t
+        e = (2 * t3 - 3 * t2 + 1) * KNEE_START + (t3 - 2 * t2 + t) * (1 - KNEE_START) + (3 * t2 - 2 * t3) * KNEE_MAX
+    end
+    return pq_to_nits(e * KNEE_PEAK)
+end
+local function hdr_to_sdr(kind, y, cb, cr)
+    local r, g, b
+    if kind == "dv5" then
+        local i, ct, cp = dv_luma(y), 1.1749 * cb - 0.0516 - 0.5, 1.1742 * cr - 0.0591 - 0.5
+        local l = pq_to_nits(i + 0.097534 * ct + 0.205200 * cp)
+        local m = pq_to_nits(i - 0.113892 * ct + 0.133179 * cp)
+        local s = pq_to_nits(i + 0.032593 * ct - 0.676880 * cp)
+        r = 3.06441879 * l - 2.16597676 * m + 0.10155818 * s
+        g = -0.65612108 * l + 1.78554118 * m - 0.12943749 * s
+        b = 0.01736321 * l - 0.04725154 * m + 1.03004253 * s
+    else
+        y, cb, cr = (y * 1023 - 64) / 876, (cb * 1023 - 512) / 896, (cr * 1023 - 512) / 896
+        r, g, b = y + 1.4746 * cr, y - 0.16455 * cb - 0.57135 * cr, y + 1.8814 * cb
+        if kind == "pq" then
+            r, g, b = pq_to_nits(r), pq_to_nits(g), pq_to_nits(b)
+        else
+            local function linear(v)
+                v = math.max(0, v)
+                return v <= 0.5 and v * v / 3 or (math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12
+            end
+            r, g, b = linear(r), linear(g), linear(b)
+            local gain = 1000 * math.max(1e-6, 0.2627 * r + 0.678 * g + 0.0593 * b) ^ 0.2
+            r, g, b = r * gain, g * gain, b * gain
+        end
+    end
+    local top = math.max(r, g, b, 1e-6)
+    local k = roll_off(top) / top / SDR_WHITE
+    r, g, b = r * k, g * k, b * k
+    local function encode(v) return math.max(0, math.min(1, v)) ^ (1 / 2.2) end
+    return encode(1.6605 * r - 0.5876 * g - 0.0728 * b), encode(-0.1246 * r + 1.1329 * g - 0.0083 * b),
+           encode(-0.0182 * r - 0.1006 * g + 1.1187 * b)
+end
+
+local LUT_SIZE = 33
+local lut_files = {}
+local function lut_file(kind)
+    if lut_files[kind] == nil then
+        lut_files[kind] = false
+        local path = base .. "_lut_" .. kind .. ".cube"
+        local f = io.open(path, "wb")
+        if f then
+            local lines, n = {"LUT_3D_SIZE " .. LUT_SIZE}, LUT_SIZE - 1
+            for cr = 0, n do
+                for cb = 0, n do
+                    for y = 0, n do
+                        lines[#lines + 1] = string.format("%.5f %.5f %.5f", hdr_to_sdr(kind, y / n, cb / n, cr / n))
+                    end
+                end
+            end
+            f:write(table.concat(lines, "\n"), "\n")
+            f:close()
+            lut_files[kind] = path
+        end
+    end
+    return lut_files[kind]
+end
+
+-- a file name inside an FFmpeg filter graph: escaped for the option, then for the graph
+local function graph_escape(path)
+    path = path:gsub("\\", "/"):gsub("[\\':]", "\\%0")
+    return (path:gsub("[\\'%[%],;]", "\\%0"))
+end
+
+local function track_dv5(track)
+    return track ~= nil and track["dolby-vision-profile"] == 5
+end
+
+-- a graph for --vf, whatever characters are in it
+local function graph_filter(graph) return "lavfi=%" .. #graph .. "%" .. graph end
+
+-- HDR to SDR at thumbnail size, ending in BGRA; "auto" uses the table, a named curve
+-- FFmpeg's own filters, which need zscale. 4:4:4 first: zscale rejects odd sizes
 -- (e.g. 200x113) in subsampled formats
-local function tone_map_filters()
+local function tone_map_filters(kind)
+    local lut = o.tone_mapping == "auto" and lut_file(kind)
+    if lut then
+        -- the planes are handed over as if they were RGB (Y as red, Cb as green, Cr as blue)
+        return "format=yuv444p10le,mergeplanes=map0s=0:map0p=1:map1s=0:map1p=2:map2s=0:map2p=0:format=gbrp10le," ..
+            "lut3d=file=" .. graph_escape(lut) .. ",format=bgra"
+    end
     local curve = tone_curves[o.tone_mapping] and o.tone_mapping or "hable"
     return "format=yuv444p10le,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709," ..
         "tonemap=tonemap=" .. curve .. ":desat=0,zscale=t=bt709:m=bt709:r=pc,format=bgra"
@@ -487,10 +600,11 @@ local function build_vf(sz)
 
     -- tone-map at thumbnail size, which is far cheaper than at full resolution
     if tone_map_active() then
-        chain[#chain + 1] = tone_map_filters()
+        local gamma = props["video-params"].gamma
+        chain[#chain + 1] = tone_map_filters(track_dv5(props["current-tracks/video"]) and "dv5" or gamma)
         -- all in one FFmpeg graph: in --vf, "format" is mpv's own converter, and splitting
         -- the chain there would carry linear light through 10-bit YUV (wrong colors, banding)
-        return "lavfi=[" .. table.concat(chain, ",") .. "]"
+        return graph_filter(table.concat(chain, ","))
     end
 
     chain[#chain + 1] = "format=bgra"
@@ -704,6 +818,16 @@ end
 ------------------------------------------------------------------------------
 
 local mpv_candidates = nil
+local unpack = unpack or table.unpack  -- moved in Lua 5.2
+
+-- macOS: background mpv processes run without MPVBUNDLE, so they get no Dock icon
+local child_env = nil
+if platform == "darwin" and os.getenv("MPVBUNDLE") and utils.get_env_list then
+    child_env = {}
+    for _, var in ipairs(utils.get_env_list()) do
+        if not var:find("^MPVBUNDLE=") then child_env[#child_env + 1] = var end
+    end
+end
 
 local function find_mpv_candidates()
     if o.mpv_path ~= "mpv" then return {o.mpv_path} end
@@ -845,7 +969,7 @@ local function spawn(time)
     local tone_mapped = tone_map_active()
     poll_timer:resume()
 
-    mp.command_native_async({name = "subprocess", args = args, playback_only = true,
+    mp.command_native_async({name = "subprocess", args = args, env = child_env, playback_only = true,
                              capture_stdout = true, capture_stderr = true},
         function(_, result)
             -- decided first: stop_renderer marks every run it ends as stopped
@@ -1239,7 +1363,7 @@ end
 local function cover_path(path)
     local info = utils.file_info(path)
     if not info or not info.is_file then return nil end
-    local key = "3|" .. path .. "|" .. info.size .. "|" .. info.mtime  -- "3": how covers are made (rotation, HDR)
+    local key = "4|" .. path .. "|" .. info.size .. "|" .. info.mtime  -- "4": how covers are made (rotation, HDR)
     local h1, h2 = 0, 0
     for i = 1, #key do
         local b = key:byte(i)
@@ -1306,7 +1430,7 @@ end
 local function cover_filters(w, h, hdr)
     local chain = string.format("scale=w=%d:h=%d:force_original_aspect_ratio=increase:flags=%s,crop=w=%d:h=%d",
                                 w, h, o.scaler, w, h)
-    if hdr then return "lavfi=[" .. chain .. "," .. tone_map_filters() .. "]" end
+    if hdr then return graph_filter(chain .. "," .. tone_map_filters(hdr)) end
     return chain .. ",format=bgra"
 end
 
@@ -1315,12 +1439,15 @@ end
 -- is known only once a frame is decoded: then the frame is made again, tone mapped,
 -- and the cover is the last frame written.
 local cover_source = [=[
-local TURNED, HDR, HDR_TURNED = %q, %q, %q
-local turned = false
+local TURNED = %q
+-- by kind of HDR, upright and turned
+local FILTERS = {pq = {%q, %q}, hlg = {%q, %q}, dv5 = {%q, %q}}
+local turned, dv5 = false, false
 mp.add_hook("on_preloaded", 50, function()
     for _, track in ipairs(mp.get_property_native("track-list") or {}) do
         if track.type == "video" and not track.albumart then
             turned = ((track["demux-rotation"] or 0) %% 180) == 90
+            dv5 = track["dolby-vision-profile"] == 5
             break
         end
     end
@@ -1329,9 +1456,11 @@ end)
 local mapped = false
 mp.register_event("playback-restart", function()
     local p = mp.get_property_native("video-params")
-    if HDR ~= "" and not mapped and p and (p.gamma == "pq" or p.gamma == "hlg") then
+    local pair = p and FILTERS[dv5 and "dv5" or p.gamma]
+    local filter = pair and pair[turned and 2 or 1] or ""
+    if filter ~= "" and not mapped then
         mapped = true
-        if mp.set_property("vf", turned and HDR_TURNED or HDR) then
+        if mp.set_property("vf", filter) then
             mp.commandv("seek", mp.get_property("time-pos"), "absolute+exact")
             return
         end
@@ -1347,9 +1476,12 @@ local function cover_script()
         local hdr = o.tone_mapping ~= "no"
         local f = io.open(cover_helper, "wb")
         if f then
-            f:write(string.format(cover_source, cover_filters(COVER_H, COVER_W),
-                                  hdr and cover_filters(COVER_W, COVER_H, true) or "",
-                                  hdr and cover_filters(COVER_H, COVER_W, true) or ""))
+            local filters = {}
+            for _, kind in ipairs({"pq", "hlg", "dv5"}) do
+                filters[#filters + 1] = hdr and cover_filters(COVER_W, COVER_H, kind) or ""
+                filters[#filters + 1] = hdr and cover_filters(COVER_H, COVER_W, kind) or ""
+            end
+            f:write(string.format(cover_source, cover_filters(COVER_H, COVER_W), unpack(filters)))
             f:close()
         end
     end
@@ -1391,7 +1523,7 @@ local function next_cover()
     local tmp = base .. "_cover.bgra"
     os.remove(tmp)
     local watchdog
-    local id = mp.command_native_async({name = "subprocess", args = cover_args(path, tmp),
+    local id = mp.command_native_async({name = "subprocess", args = cover_args(path, tmp), env = child_env,
                                         playback_only = false, capture_stdout = true, capture_stderr = true},
         function()
             if watchdog then watchdog:kill() end
