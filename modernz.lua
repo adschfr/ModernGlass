@@ -234,6 +234,25 @@ local user_opts = {
     panel_max_width = 0,                   -- widest the floating panel gets (0 = always full width)
     muted_text_color = "#AEB7C4",          -- secondary text: duration, chapter title, menu details
     playlist_thumbnails = true,            -- small thumbnails beside the videos in the folder and playlist menus (made by thumbz)
+    -- keyboard shortcuts, shown in the menus: any mpv key name ("a", "Ctrl+h", "F6"), empty
+    -- for none. Keys bound in input.conf win over these.
+    menu_shortcuts = true,                 -- show the shortcuts in the menus
+    key_pause = "SPACE",
+    key_audio = "a",
+    key_subtitles = "c",
+    key_speed = "t",
+    key_chapters = "C",
+    key_playlist = "n",
+    key_audio_output = "o",
+    key_loop = "L",
+    key_shuffle = "M",
+    key_hdr = "h",
+    key_ontop = "T",
+    key_fullscreen = "f",
+    key_screenshot = "s",
+    key_stats = "i",
+    key_quit = "q",
+
     modern_menus = true,                   -- show track, playlist, chapter and audio output lists as ModernZ menus instead of mpv's select lists
     menu_max_items = 9,                    -- rows a menu shows before it scrolls
 
@@ -313,7 +332,7 @@ local user_opts = {
     ontop_mbtn_left_command = "osd-msg cycle ontop",
 
     -- screenshot button mouse actions
-    screenshot_mbtn_left_command = "osd-msg screenshot video",
+    screenshot_mbtn_left_command = "osd-msg screenshot subtitles",
 
     -- loop file button mouse actions
     file_loop_mbtn_left_command = "osd-msg cycle-values loop-file inf no",
@@ -812,6 +831,8 @@ local language = {
         audio_output = "Audio output",
         auto_device = "Autoselect device",
         hdr = "HDR",
+        no_hdr = "Not an HDR video",
+        space_key = "Space",
         on = "On",
         off = "Off",
         track = "Track",
@@ -1847,9 +1868,11 @@ local function glass_blur_install()
     -- mpv's default screenshot keys, taken without the blur in the picture
     -- (keys bound in input.conf still win over these)
     for key, mode in pairs({s = "subtitles", S = "video"}) do
-        mp.add_key_binding(key, "glass-screenshot-" .. mode, function()
-            glass_blur.screenshot("screenshot " .. mode)
-        end)
+        if key ~= user_opts.key_screenshot then  -- the shortcut does the same
+            mp.add_key_binding(key, "glass-screenshot-" .. mode, function()
+                glass_blur.screenshot("screenshot " .. mode)
+            end)
+        end
     end
 end
 
@@ -3051,9 +3074,11 @@ local menu = nil          -- the open menu: {kind, title, items, anchor, scroll,
 local menu_closing = nil  -- a menu fading away after it was closed
 local menu_frame = 0      -- bumped once per render, so a menu's geometry is worked out once per frame
 local close_menu, open_menu, render_menu, menu_event, menu_visual_rect, menu_covers_sync, menu_cover_ready
+local shortcuts           -- keyboard shortcuts of the menu rows
 do -- (in a block: the main chunk is close to Lua's limit of 200 locals)
 
-local MENU = {row_h = 32, sep_h = 9, header_h = 32, pad = 7, radius = 24, fs = 14, meta_fs = 12.5, title_fs = 12.5, glyph = 16, icon = 18}
+local MENU = {row_h = 32, sep_h = 9, header_h = 32, pad = 7, radius = 24, fs = 14, meta_fs = 12.5, title_fs = 12.5, glyph = 16, icon = 18,
+              cap_h = 18, cap_fs = 11}
 
 local lang_names = {
     en = "English", eng = "English", ja = "Japanese", jpn = "Japanese", es = "Spanish", spa = "Spanish",
@@ -3276,18 +3301,127 @@ local function audio_devices(current)
     return out
 end
 
--- HDR films only: real HDR on the display, or converted to SDR. Lasts until the next file
+-- Keyboard shortcuts: one action per id, run by its key and by its menu row. Each is also a
+-- key binding of this script (script-binding modernz/<id>) for input.conf.
+shortcuts = {
+    ids = {"pause", "audio", "subtitles", "speed", "chapters", "playlist", "audio-output", "loop", "shuffle",
+           "hdr", "ontop", "fullscreen", "screenshot", "stats", "quit"},
+    -- what else counts as the same action when it is bound in input.conf
+    same = {pause = "^cycle pause$", loop = "^cycle%-values loop%-file ", ontop = "^cycle ontop$",
+            fullscreen = "^cycle fullscreen$", screenshot = "^screenshot$", quit = "^quit",
+            stats = "^script%-binding stats/display"},
+    -- menus: their kind, the button they open above, and mpv's own list (modern_menus=no)
+    menus = {audio = {"audio", "audio_track", "select-aid"}, subtitles = {"sub", "sub_track", "select-sid"},
+             speed = {"speed", "more"}, chapters = {"chapter", "chapter_title", "select-chapter"},
+             playlist = {"playlist", "playlist", "select-playlist"},
+             ["audio-output"] = {"audio-device", "vol_ctrl", "select-audio-device"}},
+    run = {},
+}
+
+function shortcuts.run.pause()
+    if state.eof_reached then
+        mp.commandv("seek", 0, "absolute-percent")
+        mp.commandv("set", "pause", "no")
+    else
+        mp.command(user_opts.play_pause_mbtn_left_command)
+    end
+end
+function shortcuts.run.loop() mp.command(user_opts.file_loop_mbtn_left_command) end
+function shortcuts.run.shuffle()
+    state.shuffled = not state.shuffled
+    mp.command("playlist-" .. (state.shuffled and "shuffle" or "unshuffle"))
+end
+-- HDR videos only: real HDR on the display, or converted to SDR. Lasts until the next file
 -- (mpv.conf decides how each one starts).
-local function hdr_item()
+function shortcuts.is_hdr()
     local gamma = mp.get_property("video-params/gamma")
-    if gamma ~= "pq" and gamma ~= "hlg" then return nil end
+    return gamma == "pq" or gamma == "hlg"
+end
+function shortcuts.run.hdr()
+    if not shortcuts.is_hdr() then
+        mp.osd_message(locale.no_hdr)
+        return
+    end
     local on = mp.get_property("target-colorspace-hint") == "yes"
-    return {icon = glyph_of(icons.hdr), label = locale.hdr, active = on,
-            action = function()
-                if mp.set_property("target-colorspace-hint", on and "no" or "yes") then
-                    mp.osd_message(locale.hdr .. ": " .. (on and locale.off or locale.on))
+    if mp.set_property("target-colorspace-hint", on and "no" or "yes") then
+        mp.osd_message(locale.hdr .. ": " .. (on and locale.off or locale.on))
+    end
+end
+function shortcuts.run.ontop() mp.command(user_opts.ontop_mbtn_left_command) end
+function shortcuts.run.fullscreen() mp.command(user_opts.fullscreen_mbtn_left_command) end
+function shortcuts.run.screenshot() glass_blur.screenshot(user_opts.screenshot_mbtn_left_command) end
+function shortcuts.run.stats() mp.command(user_opts.info_mbtn_left_command) end
+function shortcuts.run.quit() mp.commandv("quit") end
+
+function shortcuts.option(id) return user_opts["key_" .. id:gsub("-", "_")] end
+
+-- (re)binds the keys from the options; bound weakly, so input.conf wins
+function shortcuts.bind()
+    for _, id in ipairs(shortcuts.ids) do
+        local key = shortcuts.option(id)
+        mp.remove_key_binding(id)
+        mp.add_key_binding(key ~= "" and key or nil, id, shortcuts.run[id])
+    end
+end
+
+-- how a key is written in a menu: ⇧L on macOS, Shift+L elsewhere
+local KEY_SIGNS = {SHARP = "#", ENTER = "⏎", BS = "⌫", LEFT = "←", RIGHT = "→", UP = "↑", DOWN = "↓", ESC = "Esc",
+                   TAB = "Tab", PGUP = "PgUp", PGDWN = "PgDn", HOME = "Home", END = "End", DEL = "Del", INS = "Ins"}
+function shortcuts.sign(key)
+    local mac = mp.get_property("platform") == "darwin"
+    local signs = mac and {Ctrl = "⌃", Alt = "⌥", Shift = "⇧", Meta = "⌘"}
+        or {Ctrl = "Ctrl+", Alt = "Alt+", Shift = "Shift+", Meta = "Super+"}
+    local mods, rest = "", key
+    while true do
+        local mod, after = rest:match("^(%a+)%+(.+)$")
+        if not (mod and signs[mod]) then break end
+        mods, rest = mods .. signs[mod], after
+    end
+    if rest:match("^%u$") then mods = mods .. signs.Shift end
+    if rest:match("^.%-.$") then rest = rest:gsub("%-", " ") end  -- a sequence: g-p
+    return mods .. (rest == "SPACE" and locale.space_key or KEY_SIGNS[rest] or #rest == 1 and rest:upper() or rest)
+end
+
+-- the key that runs each action right now, read from mpv: a key taken over in input.conf is
+-- not shown, and an action bound there shows that key. Only asked for when a menu opens.
+function shortcuts.keys()
+    local found, rank, active = {}, {}, {}
+    if not user_opts.menu_shortcuts then return found end
+    for _, b in ipairs(mp.get_property_native("input-bindings") or {}) do
+        local a = active[b.key]
+        if b.priority >= 0 and (not a or (a.is_weak and not b.is_weak)
+            or (a.is_weak == b.is_weak and b.priority > a.priority)) then
+            active[b.key] = b
+        end
+    end
+    local me = mp.get_script_name()
+    for key, b in pairs(active) do
+        if not key:find("MBTN") and not key:find("WHEEL") and not key:find("CLOSE_WIN") then
+            local cmd = b.cmd:gsub("^%s+", ""):gsub("%s+$", "")
+            local owner, name = cmd:match("script%-binding%s+\"?([%w_]+)/([%w%-]+)")
+            local id = owner == me and shortcuts.run[name] and name or nil
+            if not id and not b.is_weak then
+                local bare = cmd:gsub("^osd%-[%a%-]+%s+", ""):gsub("^no%-osd%s+", "")
+                for same, pattern in pairs(shortcuts.same) do
+                    if bare:find(pattern) then id = same end
                 end
-            end}
+            end
+            if id then
+                local n = (b.is_weak and 0 or 2) + (key == shortcuts.option(id) and 1 or 0)
+                if not rank[id] or n > rank[id] or (n == rank[id] and key < found[id]) then
+                    found[id], rank[id] = key, n
+                end
+            end
+        end
+    end
+    for id, key in pairs(found) do found[id] = shortcuts.sign(key) end
+    return found
+end
+
+local function hdr_item()
+    if not shortcuts.is_hdr() then return nil end
+    return {icon = glyph_of(icons.hdr), label = locale.hdr, key = "hdr", action = shortcuts.run.hdr,
+            active = mp.get_property("target-colorspace-hint") == "yes"}
 end
 
 -- title, items, header; an item: {label, meta, active, action, icon, submenu, arg (for
@@ -3420,17 +3554,17 @@ local function menu_items(kind, arg)
     elseif kind == "more" then
         local function add(item) items[#items + 1] = item end
         if user_opts.speed_button then
-            add({icon = glyph_of(icons.speed), label = locale.speed_control, submenu = "speed",
+            add({icon = glyph_of(icons.speed), label = locale.speed_control, submenu = "speed", key = "speed",
                  meta = speed_label(mp.get_property_number("speed", 1))})
         end
         local chapters = mp.get_property_native("chapter-list") or {}
         if #chapters > 0 then
             local ch = mp.get_property_number("chapter", -1)
-            add({icon = glyph_of(icons.chapters), label = locale.chapters, submenu = "chapter",
+            add({icon = glyph_of(icons.chapters), label = locale.chapters, submenu = "chapter", key = "chapters",
                  meta = ch >= 0 and string.format("%d / %d", ch + 1, #chapters) or nil})
         end
         if #audio_devices(mp.get_property("audio-device")) > 1 then
-            add({icon = glyph_of(icons.volume_high), label = locale.audio_output, submenu = "audio-device"})
+            add({icon = glyph_of(icons.volume_high), label = locale.audio_output, submenu = "audio-device", key = "audio-output"})
         end
         local first = true
         local function toggle(item)
@@ -3441,29 +3575,26 @@ local function menu_items(kind, arg)
         if user_opts.loop_button then
             local loop = mp.get_property("loop-file") ~= "no"
             toggle({icon = glyph_of(icons.loop_on), label = locale.loop, active = loop,
-                    action = function() mp.command(user_opts.file_loop_mbtn_left_command) end})
+                    key = "loop", action = shortcuts.run.loop})
         end
         if user_opts.shuffle_button and (state.playlist_count or 0) > 1 then
             toggle({icon = glyph_of(icons.shuffle_on), label = locale.shuffle_menu, active = state.shuffled,
-                    action = function()
-                        state.shuffled = not state.shuffled
-                        mp.command("playlist-" .. (state.shuffled and "shuffle" or "unshuffle"))
-                    end})
+                    key = "shuffle", action = shortcuts.run.shuffle})
         end
         if user_opts.ontop_button then
             toggle({icon = glyph_of(icons.ontop_on), label = locale.keep_on_top, active = state.ontop,
-                    action = function() mp.command(user_opts.ontop_mbtn_left_command) end})
+                    key = "ontop", action = shortcuts.run.ontop})
         end
         local hdr = hdr_item()
         if hdr then toggle(hdr) end
         first = true
         if user_opts.screenshot_button then
             toggle({icon = glyph_of(icons.screenshot), label = locale.screenshot,
-                    action = function() glass_blur.screenshot(user_opts.screenshot_mbtn_left_command) end})
+                    key = "screenshot", action = shortcuts.run.screenshot})
         end
         if user_opts.info_button then
             toggle({icon = glyph_of(icons.info), label = locale.stats_info,
-                    action = function() mp.command(user_opts.info_mbtn_left_command) end})
+                    key = "stats", action = shortcuts.run.stats})
         end
     elseif kind == "context" then
         -- the right-click menu: the panel's controls in a few groups
@@ -3477,14 +3608,7 @@ local function menu_items(kind, arg)
             local paused = state.pause and not state.eof_reached
             add({icon = glyph_of(state.eof_reached and icons.replay or paused and icons.play or icons.pause),
                  label = state.eof_reached and locale.replay or paused and locale.play or locale.pause,
-                 action = function()
-                     if state.eof_reached then
-                         mp.commandv("seek", 0, "absolute-percent")
-                         mp.commandv("set", "pause", "no")
-                     else
-                         mp.command(user_opts.play_pause_mbtn_left_command)
-                     end
-                 end})
+                 key = "pause", action = shortcuts.run.pause})
         end
         group = true
         local count = {audio = 0, sub = 0}
@@ -3495,45 +3619,45 @@ local function menu_items(kind, arg)
             return t and (lang_name(t.lang) or t.title or (locale.track .. " " .. t.id)) or locale.off
         end
         if count.audio > 1 then
-            add({icon = glyph_of(icons.audio), label = locale.audio, submenu = "audio",
+            add({icon = glyph_of(icons.audio), label = locale.audio, submenu = "audio", key = "audio",
                  meta = track_name(mp.get_property_native("current-tracks/audio"))})
         end
         if count.sub > 0 then
-            add({icon = glyph_of(icons.subtitle), label = locale.subtitles, submenu = "sub",
+            add({icon = glyph_of(icons.subtitle), label = locale.subtitles, submenu = "sub", key = "subtitles",
                  meta = track_name(mp.get_property_native("current-tracks/sub"))})
         end
         if not state.is_image then
-            add({icon = glyph_of(icons.speed), label = locale.speed_control, submenu = "speed",
+            add({icon = glyph_of(icons.speed), label = locale.speed_control, submenu = "speed", key = "speed",
                  meta = speed_label(mp.get_property_number("speed", 1))})
         end
         local chapters = mp.get_property_native("chapter-list") or {}
         if #chapters > 0 then
             local ch = mp.get_property_number("chapter", -1)
-            add({icon = glyph_of(icons.chapters), label = locale.chapters, submenu = "chapter",
+            add({icon = glyph_of(icons.chapters), label = locale.chapters, submenu = "chapter", key = "chapters",
                  meta = ch >= 0 and string.format("%d / %d", ch + 1, #chapters) or nil})
         end
         if state.playlist_count > 1 or dir then
-            add({icon = glyph_of(icons.playlist), label = locale.playlist, submenu = "playlist",
+            add({icon = glyph_of(icons.playlist), label = locale.playlist, submenu = "playlist", key = "playlist",
                  meta = state.playlist_count > 1 and string.format("%d / %d", state.playlist_pos_1, state.playlist_count) or nil})
         end
         group = true
         if not state.is_image then
             add({icon = glyph_of(icons.loop_on), label = locale.loop, active = mp.get_property("loop-file") ~= "no",
-                 action = function() mp.command(user_opts.file_loop_mbtn_left_command) end})
+                 key = "loop", action = shortcuts.run.loop})
         end
         local hdr = hdr_item()
         if hdr then add(hdr) end
         add({icon = glyph_of(icons.ontop_on), label = locale.keep_on_top, active = state.ontop,
-             action = function() mp.command(user_opts.ontop_mbtn_left_command) end})
+             key = "ontop", action = shortcuts.run.ontop})
         add({icon = glyph_of(icons.fullscreen), label = locale.fullscreen, active = state.fullscreen,
-             action = function() mp.command(user_opts.fullscreen_mbtn_left_command) end})
+             key = "fullscreen", action = shortcuts.run.fullscreen})
         group = true
         add({icon = glyph_of(icons.screenshot), label = locale.screenshot,
-             action = function() glass_blur.screenshot(user_opts.screenshot_mbtn_left_command) end})
+             key = "screenshot", action = shortcuts.run.screenshot})
         add({icon = glyph_of(icons.info), label = locale.stats_info,
-             action = function() mp.command(user_opts.info_mbtn_left_command) end})
+             key = "stats", action = shortcuts.run.stats})
         group = true
-        add({icon = glyph_of(icons.window.close), label = locale.quit, action = function() mp.commandv("quit") end})
+        add({icon = glyph_of(icons.window.close), label = locale.quit, key = "quit", action = shortcuts.run.quit})
     end
     return title, items, header
 end
@@ -3642,10 +3766,18 @@ open_menu = function(kind, anchor_name, opts)
     local stack = opts.stack or {}
     local had_menu = menu ~= nil
     local origin = menu and menu.geo
-    if menu then menu = nil else menu_keys(true) end
+    if menu then
+        menu = nil
+    else
+        menu_keys(true)
+        -- the menu's keys work right away
+        if mp.flush_keybindings then mp.flush_keybindings() end
+    end
     menu_closing = nil
     local active, icons_mode, covers = 1, false, false
+    local keys = (kind == "context" or kind == "more") and shortcuts.keys() or {}
     for i, item in ipairs(items) do
+        item.cap = keys[item.key] and esc(keys[item.key]) or nil
         item.raw = item.label
         item.label = esc(item.label)
         item.meta = (item.meta and item.meta ~= "") and esc(item.meta) or nil
@@ -3764,8 +3896,23 @@ local function menu_geometry(m)
         end
         sized = m.longest
     end
+    -- shortcuts: a column of small keycaps, left of the submenu arrows
+    m.cap_col, m.cap_right = 0, 0
+    for _, item in ipairs(sized) do
+        if item.cap then
+            -- one sign fits the smallest keycap, ⇧ and a letter a slightly wider one: only
+            -- longer names are measured (measuring waits on mpv)
+            local signs = select(2, item.cap:gsub("[^\128-\191]", ""))
+            item.cap_w = signs == 1 and MENU.cap_h or signs == 2 and MENU.cap_h + 8
+                or estimate_text_width(item.cap, st.meta .. "{\\fs" .. MENU.cap_fs .. "}") + 10
+            -- (a long one such as "Space" doesn't widen the column)
+            if item.cap_w < 2.5 * MENU.cap_h then m.cap_col = math.max(m.cap_col, item.cap_w) end
+        end
+        if item.submenu then m.cap_right = 16 end
+    end
     for _, item in ipairs(sized) do
         local w = estimate_text_width(item.label, st.label .. fs_label)
+            + (item.cap and math.max(m.cap_col, item.cap_w) + 14 + (item.submenu and 0 or m.cap_right) or 0)
             + (item.meta and (estimate_text_width(item.meta, st.meta .. fs_meta) + 20) or 0)
             + (item.submenu and 18 or 0) + (m.icons and not m.covers and item.active ~= nil and 22 or 0)
         if w > widest then widest = w end
@@ -4036,18 +4183,30 @@ render_menu = function(master_ass, m)
                 cover_want[COVER_SLOT0 + r - 1] = {file = file, x = XC(tx), y = Y(ty)}
             end
         end
-        if menu.icons then
-            if item.icon then glyph(item.icon, inner_x + (menu.covers and (COVER_X + COVER_W / 2) or 18), cy, MENU.icon, edge) end
-            if item.active and not menu.covers then
-                glyph("menu_check", right - 6, cy, MENU.glyph, edge)
-                trail = right - 22
-            end
-        elseif item.active then
-            glyph("menu_check", inner_x + 15, cy, MENU.glyph, edge)
-        end
         if item.submenu then
             glyph("menu_chevron", right - 4, cy, 12, mult_alpha(0x50, edge), osc_color_convert(user_opts.muted_text_color))
             trail = right - 16
+        end
+        if item.cap then
+            local cap_x = right - menu.cap_right - item.cap_w
+            ass:new_event()
+            ass:append(string.format("{\\rDefault\\an7\\bord0\\shad0\\blur0\\1c&HFFFFFF&\\1a&H%02X&%s}",
+                mult_alpha(mult_alpha(0xE8, edge), cfade), cut_tag))
+            ass:pos(XC(cap_x), Y(cy - MENU.cap_h / 2))
+            ass:draw_start()
+            ass:round_rect_cw(0, 0, item.cap_w * k, MENU.cap_h * k, 5 * k)
+            ass:draw_stop()
+            text(cap_x + item.cap_w / 2, cy, 5, st.meta, MENU.cap_fs, item.cap, mult_alpha(0x28, edge))
+            trail = right - menu.cap_right - math.max(menu.cap_col, item.cap_w) - 10
+        end
+        if menu.icons then
+            if item.icon then glyph(item.icon, inner_x + (menu.covers and (COVER_X + COVER_W / 2) or 18), cy, MENU.icon, edge) end
+            if item.active and not menu.covers then
+                glyph("menu_check", trail - 6, cy, MENU.glyph, edge)
+                trail = trail - 22
+            end
+        elseif item.active then
+            glyph("menu_check", inner_x + 15, cy, MENU.glyph, edge)
         end
         local meta_w = item.meta and estimate_text_width(item.meta, st.meta .. "{\\fs" .. MENU.meta_fs .. "}") or 0
         if item.meta then text(trail, cy, 6, st.meta, MENU.meta_fs, item.meta, edge) end
@@ -6544,9 +6703,10 @@ end
 
 local function mouse_leave()
     -- leaving the bottom bar's area with a menu open is fine, as long as the pointer is in the window
+    -- and so is a menu used from the keyboard, wherever the pointer is
     if menu then
         local mp_pos = mp.get_property_native("mouse-pos")
-        if mp_pos and mp_pos.hover then return end
+        if menu.keyboard or (mp_pos and mp_pos.hover) then return end
     end
     if get_hidetimeout() >= 0 and get_touchtimeout() <= 0 then
         if user_opts.deadzone_hide == "timeout" then
@@ -7426,6 +7586,32 @@ mp.register_script_message("open-menu", function(kind)
     show_osc()
     open_menu(kind, nil)
 end)
+-- a key opens its menu above the button it belongs to, ready for the arrow keys, and closes
+-- it again
+for id, menu_of in pairs(shortcuts.menus) do
+    local kind, button, list = menu_of[1], menu_of[2], menu_of[3]
+    shortcuts.run[id] = function()
+        if not state.enabled or state.idle_active then return end
+        if not user_opts.modern_menus and list then
+            mp.commandv("script-binding", "select/" .. list)
+            return
+        end
+        local anchor = nil
+        for _, e in ipairs(elements) do
+            if e.name == button and e.visible then anchor = button end
+        end
+        show_osc()
+        if menu and menu.kind ~= kind then menu.anchor = nil end  -- another menu: switch, don't close
+        open_menu(kind, anchor)
+        if menu and menu.kind == kind then
+            menu.keyboard = true
+            for i, item in ipairs(menu.items) do
+                if item.active then menu.hover = i break end
+            end
+            menu.hover = menu.hover or 1
+        end
+    end
+end
 -- right click and mpv's other context menu keys open the glass menu at the pointer, or
 -- above the panel when the pointer is outside the window (keys bound in input.conf
 -- still win over these)
@@ -7576,6 +7762,9 @@ opt.read_options(user_opts, "modernz", function(changed)
     if changed.visibility then
         visibility_mode(user_opts.visibility, true)
     end
+    for name in pairs(changed) do
+        if name:find("^key_") then shortcuts.bind() break end
+    end
     request_init()
 end)
 
@@ -7587,6 +7776,7 @@ set_osc_styles()
 set_time_styles(true, true)
 set_tick_delay()
 visibility_mode(user_opts.visibility, true)
+shortcuts.bind()
 
 set_virt_mouse_area(0, 0, 0, 0, "input")
 set_virt_mouse_area(0, 0, 0, 0, "input_wheel")

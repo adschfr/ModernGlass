@@ -245,7 +245,9 @@
         },
         "auto_device": "Automatisch",
         "hdr": "HDR",
-        "on": "Ein"
+        "on": "Ein",
+        "no_hdr": "Kein HDR-Video",
+        "space_key": "Leertaste"
     },
     "is": {
         "idle": "Dragðu skrár eða vefslóðir hingað til að spila",
